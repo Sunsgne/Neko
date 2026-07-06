@@ -108,12 +108,15 @@ func Wire(ctx context.Context, cfg config.Config, logger *slog.Logger, st store.
 	var userRepo users.Repository
 	var sessions *session.Store
 	if cfg.AuthEnabled || cfg.Seed || opts.SeedDemo {
-		ur := users.NewMemoryRepository()
+		if pg != nil {
+			userRepo = users.NewPostgresRepository(pg.Pool())
+		} else {
+			userRepo = users.NewMemoryRepository()
+		}
 		sessions = session.NewStore(st.Sessions(), 12*time.Hour)
-		seed.Users(ctx, ur, cfg.AdminEmail, cfg.AdminPassword)
-		userRepo = ur
+		seed.Users(ctx, userRepo, cfg.AdminEmail, cfg.AdminPassword)
 		authn = sessions
-		logger.Info("authentication enabled", "admin", firstNonEmpty(cfg.AdminEmail, "admin@neko.io"))
+		logger.Info("authentication enabled", "admin", firstNonEmpty(cfg.AdminEmail, "admin@neko.io"), "users_backend", map[bool]string{true: "postgres", false: "memory"}[pg != nil])
 	}
 
 	return &Runtime{

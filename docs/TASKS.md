@@ -97,3 +97,9 @@
 - [x] T14.3 Worker 循环提取至 `internal/worker/loops`
 - [x] T14.4 统一 `routeros` REST HTTP transport（`NewRESTHTTPClient`）
 - [x] T14.5 前端 `lib/api` 模块化（client/types/域 endpoint + barrel 兼容）
+
+## Epic 15 — 架构重构深化
+- [x] T15.1 store 拆分 helpers（paginate/pghelpers/pg_rls）+ RLS GUC 接入 devices/alerts/links
+- [x] T15.2 Postgres 用户仓储 + bootstrap 按 store 选型
+- [x] T15.3 Worker：probe 回退 + 链路告警 + 可选 SNMP 轮询
+- [x] T15.4 前端 TanStack Query + 共享表单 + 链路页迁移

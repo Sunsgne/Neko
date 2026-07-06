@@ -9,8 +9,10 @@ import (
 
 	"github.com/neko/sdwan/backend/internal/idgen"
 	"github.com/neko/sdwan/backend/internal/inventory"
+	"github.com/neko/sdwan/backend/internal/linkqos"
 	"github.com/neko/sdwan/backend/internal/monitoring"
 	"github.com/neko/sdwan/backend/internal/notify"
+	"github.com/neko/sdwan/backend/internal/probe"
 	"github.com/neko/sdwan/backend/internal/store"
 	"github.com/neko/sdwan/backend/internal/vmetrics"
 )
@@ -127,12 +129,18 @@ func (l *Loops) ProbeLinks(ctx context.Context) {
 		return
 	}
 	now := time.Now().UTC()
-	var measured, down int
+	var measured, down, fallback int
 	for _, link := range links {
 		m, err := l.Inventory.MeasureLink(ctx, "", link.DeviceID, link.Target, "", 5)
 		if err != nil {
-			_ = l.Store.Links().UpdateMeasurement(ctx, link.ID, "down", 0, 0, 1, 0, now)
-			down++
+			res := probe.Run(ctx, probe.Spec{Kind: probe.KindICMP, Target: link.Target, Count: 5})
+			score := linkqos.Score(linkqos.Metrics{LatencyMs: res.LatencyMs, JitterMs: res.JitterMs, Loss: res.Loss}, linkqos.DefaultScoreConfig())
+			status := linkqos.Status(score, res.Loss)
+			_ = l.Store.Links().UpdateMeasurement(ctx, link.ID, status, res.LatencyMs, res.JitterMs, res.Loss, score, now)
+			fallback++
+			if status == "down" {
+				down++
+			}
 			continue
 		}
 		_ = l.Store.Links().UpdateMeasurement(ctx, link.ID, m.Status, m.Metrics.LatencyMs, m.Metrics.JitterMs, m.Metrics.Loss, m.Score, now)
@@ -141,7 +149,10 @@ func (l *Loops) ProbeLinks(ctx context.Context) {
 			down++
 		}
 	}
+	// Refresh for alert evaluation.
+	links, _ = l.Store.Links().ListAll(ctx)
+	l.evaluateLinkAlerts(ctx, links)
 	if len(links) > 0 {
-		l.Logger.Info("link probe cycle", "links", len(links), "measured", measured, "down", down)
+		l.Logger.Info("link probe cycle", "links", len(links), "measured", measured, "fallback", fallback, "down", down)
 	}
 }

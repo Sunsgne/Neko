@@ -51,6 +51,12 @@ func main() {
 		Notifier:  notifier,
 	}
 
+	snmpLoop := worker.NewSNMPLoopFromEnv(logger, rt.Inventory, pg)
+	if snmpLoop != nil {
+		logger.Info("snmp polling enabled", "community", "configured")
+		go snmpLoop.RunPeriodic(context.Background(), 2*time.Minute)
+	}
+
 	pollInterval := 30 * time.Second
 	snapInterval := 5 * time.Minute
 	linkInterval := 60 * time.Second

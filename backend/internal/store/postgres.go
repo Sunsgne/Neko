@@ -103,6 +103,9 @@ func (r *pgAuditRecorder) List(ctx context.Context, tenantID string, limit int) 
 // Migrate applies pending schema migrations.
 func (s *PostgresStore) Migrate(ctx context.Context) error { return Migrate(ctx, s.pool) }
 
+// Pool exposes the underlying connection pool (for users repository wiring).
+func (s *PostgresStore) Pool() *pgxpool.Pool { return s.pool }
+
 func (s *PostgresStore) Tenants() TenantRepository           { return s.tenants }
 func (s *PostgresStore) Devices() DeviceRepository           { return s.devices }
 func (s *PostgresStore) Credentials() CredentialRepository   { return s.creds }
@@ -116,16 +119,18 @@ func (s *PostgresStore) Links() LinkRepository               { return s.links }
 type pgLinkRepo struct{ pool *pgxpool.Pool }
 
 func (r *pgLinkRepo) Create(ctx context.Context, l Link) error {
-	status := l.Status
-	if status == "" {
-		status = "unknown"
-	}
-	_, err := r.pool.Exec(ctx,
-		`INSERT INTO links (id, tenant_id, device_id, name, kind, isp, role, target, status, latency_ms, jitter_ms, loss, score)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-		l.ID, nullable(l.TenantID), l.DeviceID, l.Name, l.Kind, l.ISP, l.Role, l.Target,
-		status, l.LatencyMs, l.JitterMs, l.Loss, l.Score)
-	return mapPgError(err)
+	return withRLS(ctx, r.pool, l.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		status := l.Status
+		if status == "" {
+			status = "unknown"
+		}
+		_, err := tx.Exec(ctx,
+			`INSERT INTO links (id, tenant_id, device_id, name, kind, isp, role, target, status, latency_ms, jitter_ms, loss, score)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+			l.ID, nullable(l.TenantID), l.DeviceID, l.Name, l.Kind, l.ISP, l.Role, l.Target,
+			status, l.LatencyMs, l.JitterMs, l.Loss, l.Score)
+		return mapPgError(err)
+	})
 }
 
 func (r *pgLinkRepo) scan(rows pgx.Rows) ([]*Link, error) {
@@ -145,64 +150,74 @@ func (r *pgLinkRepo) scan(rows pgx.Rows) ([]*Link, error) {
 const linkCols = `id, coalesce(tenant_id,''), device_id, name, kind, isp, role, target, status, latency_ms, jitter_ms, loss, score, measured_at, created_at`
 
 func (r *pgLinkRepo) List(ctx context.Context, tenantID string) ([]*Link, error) {
-	var rows pgx.Rows
-	var err error
-	if tenantID == "" {
-		rows, err = r.pool.Query(ctx, `SELECT `+linkCols+` FROM links ORDER BY score DESC`)
-	} else {
-		rows, err = r.pool.Query(ctx, `SELECT `+linkCols+` FROM links WHERE tenant_id IS NULL OR tenant_id=$1 ORDER BY score DESC`, tenantID)
-	}
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	return r.scan(rows)
+	var out []*Link
+	err := withRLS(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		var rows pgx.Rows
+		var err error
+		if tenantID == "" {
+			rows, err = tx.Query(ctx, `SELECT `+linkCols+` FROM links ORDER BY score DESC`)
+		} else {
+			rows, err = tx.Query(ctx, `SELECT `+linkCols+` FROM links WHERE tenant_id IS NULL OR tenant_id=$1 ORDER BY score DESC`, tenantID)
+		}
+		if err != nil {
+			return mapPgError(err)
+		}
+		out, err = r.scan(rows)
+		return err
+	})
+	return out, err
 }
 
 func (r *pgLinkRepo) ListAll(ctx context.Context) ([]*Link, error) {
-	rows, err := r.pool.Query(ctx, `SELECT `+linkCols+` FROM links`)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	return r.scan(rows)
+	return r.List(ctx, "")
 }
 
 func (r *pgLinkRepo) Get(ctx context.Context, id string) (*Link, error) {
-	rows, err := r.pool.Query(ctx, `SELECT `+linkCols+` FROM links WHERE id=$1`, id)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	list, err := r.scan(rows)
-	if err != nil {
-		return nil, err
-	}
-	if len(list) == 0 {
-		return nil, ErrNotFound
-	}
-	return list[0], nil
+	var out *Link
+	err := withRLS(ctx, r.pool, "", func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+linkCols+` FROM links WHERE id=$1`, id)
+		if err != nil {
+			return mapPgError(err)
+		}
+		list, err := r.scan(rows)
+		if err != nil {
+			return err
+		}
+		if len(list) == 0 {
+			return ErrNotFound
+		}
+		out = list[0]
+		return nil
+	})
+	return out, err
 }
 
 func (r *pgLinkRepo) Delete(ctx context.Context, tenantID, id string) error {
-	q := `DELETE FROM links WHERE id=$1`
-	args := []any{id}
-	if tenantID != "" {
-		q += ` AND (tenant_id IS NULL OR tenant_id=$2)`
-		args = append(args, tenantID)
-	}
-	ct, err := r.pool.Exec(ctx, q, args...)
-	if err != nil {
-		return mapPgError(err)
-	}
-	if ct.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return withRLS(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		q := `DELETE FROM links WHERE id=$1`
+		args := []any{id}
+		if tenantID != "" {
+			q += ` AND (tenant_id IS NULL OR tenant_id=$2)`
+			args = append(args, tenantID)
+		}
+		ct, err := tx.Exec(ctx, q, args...)
+		if err != nil {
+			return mapPgError(err)
+		}
+		if ct.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 func (r *pgLinkRepo) UpdateMeasurement(ctx context.Context, id, status string, latencyMs, jitterMs, loss, score float64, at time.Time) error {
-	_, err := r.pool.Exec(ctx,
-		`UPDATE links SET status=$2, latency_ms=$3, jitter_ms=$4, loss=$5, score=$6, measured_at=$7 WHERE id=$1`,
-		id, status, latencyMs, jitterMs, loss, score, at)
-	return mapPgError(err)
+	return withRLS(ctx, r.pool, "", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx,
+			`UPDATE links SET status=$2, latency_ms=$3, jitter_ms=$4, loss=$5, score=$6, measured_at=$7 WHERE id=$1`,
+			id, status, latencyMs, jitterMs, loss, score, at)
+		return mapPgError(err)
+	})
 }
 
 type pgDNSRepo struct{ pool *pgxpool.Pool }
@@ -392,69 +407,85 @@ func (r *pgSnapshotRepo) Get(ctx context.Context, id string) (*ConfigSnapshot, e
 type pgAlertRepo struct{ pool *pgxpool.Pool }
 
 func (r *pgAlertRepo) Fire(ctx context.Context, a Alert) (*Alert, bool, error) {
-	// Return existing open alert if present.
-	var id string
-	err := r.pool.QueryRow(ctx,
-		`SELECT id FROM alerts WHERE device_id=$1 AND code=$2 AND state='firing' LIMIT 1`,
-		nullable(a.DeviceID), a.Code).Scan(&id)
-	if err == nil {
-		a.ID = id
+	var out *Alert
+	var created bool
+	err := withRLS(ctx, r.pool, a.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		var id string
+		err := tx.QueryRow(ctx,
+			`SELECT id FROM alerts WHERE device_id=$1 AND code=$2 AND state='firing' LIMIT 1`,
+			nullable(a.DeviceID), a.Code).Scan(&id)
+		if err == nil {
+			a.ID = id
+			a.State = "firing"
+			out = &a
+			created = false
+			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return mapPgError(err)
+		}
+		if a.FiredAt.IsZero() {
+			a.FiredAt = time.Now().UTC()
+		}
+		_, err = tx.Exec(ctx,
+			`INSERT INTO alerts (id, tenant_id, device_id, code, severity, title, detail, state, fired_at)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,'firing',$8)`,
+			a.ID, nullable(a.TenantID), nullable(a.DeviceID), a.Code, a.Severity, a.Title, a.Detail, a.FiredAt)
+		if err != nil {
+			return mapPgError(err)
+		}
 		a.State = "firing"
-		return &a, false, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, mapPgError(err)
-	}
-	if a.FiredAt.IsZero() {
-		a.FiredAt = time.Now().UTC()
-	}
-	_, err = r.pool.Exec(ctx,
-		`INSERT INTO alerts (id, tenant_id, device_id, code, severity, title, detail, state, fired_at)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,'firing',$8)`,
-		a.ID, nullable(a.TenantID), nullable(a.DeviceID), a.Code, a.Severity, a.Title, a.Detail, a.FiredAt)
-	if err != nil {
-		return nil, false, mapPgError(err)
-	}
-	a.State = "firing"
-	return &a, true, nil
+		out = &a
+		created = true
+		return nil
+	})
+	return out, created, err
 }
 
 func (r *pgAlertRepo) Resolve(ctx context.Context, deviceID, code string, at time.Time) (bool, error) {
-	ct, err := r.pool.Exec(ctx,
-		`UPDATE alerts SET state='resolved', resolved_at=$3
-		 WHERE device_id=$1 AND code=$2 AND state='firing'`,
-		nullable(deviceID), code, at)
-	if err != nil {
-		return false, mapPgError(err)
-	}
-	return ct.RowsAffected() > 0, nil
+	var resolved bool
+	err := withRLS(ctx, r.pool, "", func(ctx context.Context, tx pgx.Tx) error {
+		ct, err := tx.Exec(ctx,
+			`UPDATE alerts SET state='resolved', resolved_at=$3
+			 WHERE device_id=$1 AND code=$2 AND state='firing'`,
+			nullable(deviceID), code, at)
+		if err != nil {
+			return mapPgError(err)
+		}
+		resolved = ct.RowsAffected() > 0
+		return nil
+	})
+	return resolved, err
 }
 
 func (r *pgAlertRepo) List(ctx context.Context, tenantID string, limit int) ([]*Alert, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	q := `SELECT id, coalesce(tenant_id,''), coalesce(device_id,''), code, severity, title, detail, state, fired_at, resolved_at FROM alerts`
-	var args []any
-	if tenantID != "" {
-		q += ` WHERE tenant_id=$1`
-		args = append(args, tenantID)
-	}
-	q += ` ORDER BY (state='firing') DESC, fired_at DESC LIMIT ` + strconv.Itoa(limit)
-	rows, err := r.pool.Query(ctx, q, args...)
-	if err != nil {
-		return nil, mapPgError(err)
-	}
-	defer rows.Close()
 	var out []*Alert
-	for rows.Next() {
-		var a Alert
-		if err := rows.Scan(&a.ID, &a.TenantID, &a.DeviceID, &a.Code, &a.Severity, &a.Title, &a.Detail, &a.State, &a.FiredAt, &a.ResolvedAt); err != nil {
-			return nil, err
+	err := withRLS(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		q := `SELECT id, coalesce(tenant_id,''), coalesce(device_id,''), code, severity, title, detail, state, fired_at, resolved_at FROM alerts`
+		var args []any
+		if tenantID != "" {
+			q += ` WHERE tenant_id=$1`
+			args = append(args, tenantID)
 		}
-		out = append(out, &a)
-	}
-	return out, rows.Err()
+		q += ` ORDER BY (state='firing') DESC, fired_at DESC LIMIT ` + strconv.Itoa(limit)
+		rows, err := tx.Query(ctx, q, args...)
+		if err != nil {
+			return mapPgError(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a Alert
+			if err := rows.Scan(&a.ID, &a.TenantID, &a.DeviceID, &a.Code, &a.Severity, &a.Title, &a.Detail, &a.State, &a.FiredAt, &a.ResolvedAt); err != nil {
+				return err
+			}
+			out = append(out, &a)
+		}
+		return rows.Err()
+	})
+	return out, err
 }
 
 type pgCredentialRepo struct{ pool *pgxpool.Pool }
@@ -479,21 +510,6 @@ func (r *pgCredentialRepo) Get(ctx context.Context, deviceID string) (*Credentia
 	}
 	c.Sealed = string(blob)
 	return &c, nil
-}
-
-func mapPgError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrNotFound
-	}
-	// 23505 = unique_violation
-	var pgErr interface{ SQLState() string }
-	if errors.As(err, &pgErr) && pgErr.SQLState() == "23505" {
-		return ErrConflict
-	}
-	return err
 }
 
 type pgTenantRepo struct{ pool *pgxpool.Pool }
@@ -586,167 +602,127 @@ func (r *pgTenantRepo) Stats(ctx context.Context, id string) (TenantStats, error
 type pgDeviceRepo struct{ pool *pgxpool.Pool }
 
 func (r *pgDeviceRepo) Create(ctx context.Context, d *Device) error {
-	caps, err := marshalCaps(d.Capabilities)
-	if err != nil {
-		return err
-	}
-	role := d.Role
-	if role == "" {
-		role = RoleCPE
-	}
-	status, err := marshalStatus(d.Status)
-	if err != nil {
-		return err
-	}
-	_, err = r.pool.Exec(ctx,
-		`INSERT INTO devices (id, tenant_id, name, mgmt_address, role, region, platform, model, serial, trust_state, capabilities, status, enrolled, last_seen_at, created_at, updated_at)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
-		d.ID, nullable(d.TenantID), d.Name, d.MgmtAddress, string(role), d.Region, string(d.Platform), d.Model, d.Serial,
-		string(d.TrustState), caps, status, d.Enrolled, d.LastSeenAt, d.CreatedAt, d.UpdatedAt)
-	return mapPgError(err)
+	return withRLS(ctx, r.pool, d.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		caps, err := marshalCaps(d.Capabilities)
+		if err != nil {
+			return err
+		}
+		role := d.Role
+		if role == "" {
+			role = RoleCPE
+		}
+		status, err := marshalStatus(d.Status)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx,
+			`INSERT INTO devices (id, tenant_id, name, mgmt_address, role, region, platform, model, serial, trust_state, capabilities, status, enrolled, last_seen_at, created_at, updated_at)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+			d.ID, nullable(d.TenantID), d.Name, d.MgmtAddress, string(role), d.Region, string(d.Platform), d.Model, d.Serial,
+			string(d.TrustState), caps, status, d.Enrolled, d.LastSeenAt, d.CreatedAt, d.UpdatedAt)
+		return mapPgError(err)
+	})
 }
 
 func (r *pgDeviceRepo) Get(ctx context.Context, tenantID, id string) (*Device, error) {
-	q := `SELECT id, tenant_id, name, mgmt_address, role, region, platform, model, serial, trust_state, capabilities, status, enrolled, last_seen_at, created_at, updated_at
-	      FROM devices WHERE id=$1`
-	args := []any{id}
-	if tenantID != "" {
-		q += ` AND tenant_id=$2`
-		args = append(args, tenantID)
-	}
-	return scanDevice(r.pool.QueryRow(ctx, q, args...))
+	var out *Device
+	err := withRLS(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		q := `SELECT id, tenant_id, name, mgmt_address, role, region, platform, model, serial, trust_state, capabilities, status, enrolled, last_seen_at, created_at, updated_at
+		      FROM devices WHERE id=$1`
+		args := []any{id}
+		if tenantID != "" {
+			q += ` AND tenant_id=$2`
+			args = append(args, tenantID)
+		}
+		d, err := scanDevice(tx.QueryRow(ctx, q, args...))
+		if err != nil {
+			return err
+		}
+		out = d
+		return nil
+	})
+	return out, err
 }
 
 func (r *pgDeviceRepo) List(ctx context.Context, tenantID string, page Page) ([]*Device, int, error) {
 	page = page.Normalize()
-	countQ := `SELECT count(*) FROM devices`
-	listQ := `SELECT id, tenant_id, name, mgmt_address, role, region, platform, model, serial, trust_state, capabilities, status, enrolled, last_seen_at, created_at, updated_at FROM devices`
-	var args []any
-	if tenantID != "" {
-		countQ += ` WHERE tenant_id=$1`
-		listQ += ` WHERE tenant_id=$1`
-		args = append(args, tenantID)
-	}
-	var total int
-	if err := r.pool.QueryRow(ctx, countQ, args...).Scan(&total); err != nil {
-		return nil, 0, mapPgError(err)
-	}
-	listQ += fmt.Sprintf(` ORDER BY created_at ASC LIMIT $%d OFFSET $%d`, len(args)+1, len(args)+2)
-	args = append(args, page.Size, page.Offset())
-	rows, err := r.pool.Query(ctx, listQ, args...)
-	if err != nil {
-		return nil, 0, mapPgError(err)
-	}
-	defer rows.Close()
 	var out []*Device
-	for rows.Next() {
-		d, err := scanDevice(rows)
-		if err != nil {
-			return nil, 0, err
+	var total int
+	err := withRLS(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		countQ := `SELECT count(*) FROM devices`
+		listQ := `SELECT id, tenant_id, name, mgmt_address, role, region, platform, model, serial, trust_state, capabilities, status, enrolled, last_seen_at, created_at, updated_at FROM devices`
+		var args []any
+		if tenantID != "" {
+			countQ += ` WHERE tenant_id=$1`
+			listQ += ` WHERE tenant_id=$1`
+			args = append(args, tenantID)
 		}
-		out = append(out, d)
-	}
-	return out, total, rows.Err()
+		if err := tx.QueryRow(ctx, countQ, args...).Scan(&total); err != nil {
+			return mapPgError(err)
+		}
+		listQ += fmt.Sprintf(` ORDER BY created_at ASC LIMIT $%d OFFSET $%d`, len(args)+1, len(args)+2)
+		args = append(args, page.Size, page.Offset())
+		rows, err := tx.Query(ctx, listQ, args...)
+		if err != nil {
+			return mapPgError(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			d, err := scanDevice(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, d)
+		}
+		return rows.Err()
+	})
+	return out, total, err
 }
 
 func (r *pgDeviceRepo) Update(ctx context.Context, d *Device) error {
-	caps, err := marshalCaps(d.Capabilities)
-	if err != nil {
-		return err
-	}
-	role := d.Role
-	if role == "" {
-		role = RoleCPE
-	}
-	status, err := marshalStatus(d.Status)
-	if err != nil {
-		return err
-	}
-	ct, err := r.pool.Exec(ctx,
-		`UPDATE devices SET name=$2, mgmt_address=$3, role=$4, region=$5, platform=$6, model=$7, serial=$8,
-		 trust_state=$9, capabilities=$10, status=$11, enrolled=$12, last_seen_at=$13, updated_at=$14 WHERE id=$1`,
-		d.ID, d.Name, d.MgmtAddress, string(role), d.Region, string(d.Platform), d.Model, d.Serial,
-		string(d.TrustState), caps, status, d.Enrolled, d.LastSeenAt, d.UpdatedAt)
-	if err != nil {
-		return mapPgError(err)
-	}
-	if ct.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return withRLS(ctx, r.pool, d.TenantID, func(ctx context.Context, tx pgx.Tx) error {
+		caps, err := marshalCaps(d.Capabilities)
+		if err != nil {
+			return err
+		}
+		role := d.Role
+		if role == "" {
+			role = RoleCPE
+		}
+		status, err := marshalStatus(d.Status)
+		if err != nil {
+			return err
+		}
+		ct, err := tx.Exec(ctx,
+			`UPDATE devices SET name=$2, mgmt_address=$3, role=$4, region=$5, platform=$6, model=$7, serial=$8,
+			 trust_state=$9, capabilities=$10, status=$11, enrolled=$12, last_seen_at=$13, updated_at=$14 WHERE id=$1`,
+			d.ID, d.Name, d.MgmtAddress, string(role), d.Region, string(d.Platform), d.Model, d.Serial,
+			string(d.TrustState), caps, status, d.Enrolled, d.LastSeenAt, d.UpdatedAt)
+		if err != nil {
+			return mapPgError(err)
+		}
+		if ct.RowsAffected() == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 func (r *pgDeviceRepo) Delete(ctx context.Context, tenantID, id string) error {
-	q := `DELETE FROM devices WHERE id=$1`
-	args := []any{id}
-	if tenantID != "" {
-		q += ` AND tenant_id=$2`
-		args = append(args, tenantID)
-	}
-	ct, err := r.pool.Exec(ctx, q, args...)
-	if err != nil {
-		return mapPgError(err)
-	}
-	if ct.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
-}
-
-type rowScanner interface {
-	Scan(dest ...any) error
-}
-
-func scanDevice(row rowScanner) (*Device, error) {
-	var d Device
-	var platform, trust, role string
-	var tenantID *string
-	var caps, status []byte
-	if err := row.Scan(&d.ID, &tenantID, &d.Name, &d.MgmtAddress, &role, &d.Region, &platform, &d.Model,
-		&d.Serial, &trust, &caps, &status, &d.Enrolled, &d.LastSeenAt, &d.CreatedAt, &d.UpdatedAt); err != nil {
-		return nil, mapPgError(err)
-	}
-	if tenantID != nil {
-		d.TenantID = *tenantID
-	}
-	d.Role = DeviceRole(role)
-	d.Platform = DevicePlatform(platform)
-	d.TrustState = TrustState(trust)
-	if len(caps) > 0 {
-		var cm CapabilityMatrix
-		if err := json.Unmarshal(caps, &cm); err == nil {
-			d.Capabilities = &cm
+	return withRLS(ctx, r.pool, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		q := `DELETE FROM devices WHERE id=$1`
+		args := []any{id}
+		if tenantID != "" {
+			q += ` AND tenant_id=$2`
+			args = append(args, tenantID)
 		}
-	}
-	if len(status) > 0 {
-		var st DeviceStatus
-		if err := json.Unmarshal(status, &st); err == nil {
-			d.Status = &st
+		ct, err := tx.Exec(ctx, q, args...)
+		if err != nil {
+			return mapPgError(err)
 		}
-	}
-	return &d, nil
-}
-
-func marshalStatus(s *DeviceStatus) ([]byte, error) {
-	if s == nil {
-		return nil, nil
-	}
-	return json.Marshal(s)
-}
-
-// nullable converts an empty string to a SQL NULL so platform-owned devices
-// (no tenant) satisfy the nullable tenant_id column instead of violating the
-// foreign key with an empty string.
-func nullable(s string) any {
-	if s == "" {
+		if ct.RowsAffected() == 0 {
+			return ErrNotFound
+		}
 		return nil
-	}
-	return s
-}
-
-func marshalCaps(c *CapabilityMatrix) ([]byte, error) {
-	if c == nil {
-		return nil, nil
-	}
-	return json.Marshal(c)
+	})
 }

@@ -31,6 +31,12 @@
 - **理由**：减少重复、明确边界、便于后续接入 Postgres RBAC/RLS GUC 与 TanStack Query 而不改调用方。
 - **影响**：对外 API 与 handler 签名不变；import 路径 `@/lib/api` 保持兼容。
 
+## ADR-0007：PostgreSQL RLS GUC + 持久化用户 + Worker 探测管线
+- **背景**：RLS 迁移已存在但未在运行时设置 `app.tenant_id`；用户表仅有 schema；probe/SNMP 包未接入 worker；前端缺少数据缓存层。
+- **决策**：`store.withRLS` 在 devices/alerts/links 事务中设置 GUC；Postgres 模式使用 `users.PostgresRepository`；Worker 链路探测失败时回退 `probe` ICMP，并按评分触发告警；可选 `NEKO_SNMP_COMMUNITY` 启用 SNMP 轮询；前端引入 TanStack Query + 共享表单组件。
+- **理由**：补齐安全纵深、持久化认证、可观测管线与前端 DX，不改变对外 REST 契约。
+- **影响**：内存模式仍用 `users.MemoryRepository`；SNMP 默认关闭。
+
 ## ADR-0005：配置下发采用 Desired State + Diff + 安全回滚
 - **背景**：绝不能按型号下发固定脚本，且不能切断管理通道。
 - **决策**：声明式期望状态 → 抓取 running → 计算 diff → 风险分级 → commit-confirm/safe-mode 下发 → 自动验证 → 失败回滚 → Canary 灰度。
