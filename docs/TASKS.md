@@ -90,3 +90,10 @@
 - [x] T10.1 GitHub Actions CI（make check）
 - [x] T10.2 容器镜像与部署清单（backend distroless 多阶段 Dockerfile + web Next standalone Dockerfile + docker-compose.deploy.yml 全栈编排）
 - [x] T10.3 端到端演示数据与种子脚本（catalog + seed + make demo / scripts/demo.sh）
+
+## Epic 14 — 架构重构（代码健康）
+- [x] T14.1 提取 `internal/bootstrap`：OpenStore + Wire，消除 api/worker 重复装配
+- [x] T14.2 拆分 `inventory.Service` 为多文件（device/credentials/rest/config/deploy）
+- [x] T14.3 Worker 循环提取至 `internal/worker/loops`
+- [x] T14.4 统一 `routeros` REST HTTP transport（`NewRESTHTTPClient`）
+- [x] T14.5 前端 `lib/api` 模块化（client/types/域 endpoint + barrel 兼容）

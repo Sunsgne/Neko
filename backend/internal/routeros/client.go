@@ -3,7 +3,6 @@ package routeros
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,10 +29,7 @@ func NewClient(t Target) *Client {
 		Target:   t,
 		Scheme:   "https",
 		Insecure: true,
-		http: &http.Client{
-			Timeout:   15 * time.Second,
-			Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, //nolint:gosec
-		},
+		http:     NewRESTHTTPClient(RESTTransportOptions{Insecure: true, Timeout: 15 * time.Second}),
 	}
 }
 

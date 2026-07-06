@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+- **架构重构 Phase 1–2**：提取 `internal/bootstrap` 统一 API/Worker 依赖装配；`inventory.Service` 拆分为 `device`/`credentials`/`rest_ops`/`config_ops`/`deploy` 多文件；Worker 循环提取至 `internal/worker/loops`；`routeros.NewRESTHTTPClient` 统一 REST HTTP 传输层。
+- **前端 API 模块化**：`web/lib/api.ts` 拆分为 `lib/api/{client,types,auth,tenants,devices,accel,mesh,config,monitoring}`，保留 `lib/api.ts`  barrel 向后兼容。
+
 ### Added
 - **生产级 CPE↔POP 双向下发(fabric deploy)**：`routing.BuildFabricPlan` 生成双侧 WireGuard 隧道 + 加速/组网配置；`POST /api/v1/fabric/deploy` 使用托管凭据先下发 POP、再下发 CPE；修复 `/30` overlay 网关计算(如 `100.64.88.118/30` → `100.64.88.117`)；加速页与站点编排页支持 CPE/POP 双侧预览与「双向下发」,移除 `window.prompt` 手填凭据。
 

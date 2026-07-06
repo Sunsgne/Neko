@@ -25,6 +25,12 @@
 - **理由**：降低初期摩擦，保证纵向切片可运行；接口隔离便于后续替换与测试。
 - **影响**：需保证内存实现与 pg 实现行为一致（共享契约测试）。
 
+## ADR-0006：Bootstrap 统一装配 + 领域服务拆分
+- **背景**：`cmd/api` 与 `cmd/worker` 重复装配 store/inventory/auth；`inventory.Service` 与 `lib/api.ts` 随功能增长成为单体，难以维护与测试。
+- **决策**：新增 `internal/bootstrap` 统一 OpenStore/Wire；inventory 按职责拆文件（device/config/deploy/rest）；worker 后台循环提取至 `internal/worker`；routeros REST 共享 `NewRESTHTTPClient`；前端 API 按域拆模块并保留 barrel 导出。
+- **理由**：减少重复、明确边界、便于后续接入 Postgres RBAC/RLS GUC 与 TanStack Query 而不改调用方。
+- **影响**：对外 API 与 handler 签名不变；import 路径 `@/lib/api` 保持兼容。
+
 ## ADR-0005：配置下发采用 Desired State + Diff + 安全回滚
 - **背景**：绝不能按型号下发固定脚本，且不能切断管理通道。
 - **决策**：声明式期望状态 → 抓取 running → 计算 diff → 风险分级 → commit-confirm/safe-mode 下发 → 自动验证 → 失败回滚 → Canary 灰度。

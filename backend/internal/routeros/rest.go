@@ -2,7 +2,6 @@ package routeros
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,7 +27,7 @@ type RestCollector struct {
 // NewRestCollector builds a REST collector with a sane timeout.
 func NewRestCollector() *RestCollector {
 	return &RestCollector{
-		client:   &http.Client{Timeout: 10 * time.Second},
+		client:   NewRESTHTTPClient(RESTTransportOptions{Insecure: true, Timeout: 10 * time.Second}),
 		Insecure: true,
 		Scheme:   "https",
 	}
@@ -42,10 +41,7 @@ func (c *RestCollector) Collect(ctx context.Context, t Target) (*DeviceFacts, er
 	}
 	base := fmt.Sprintf("%s://%s/rest", scheme, t.Address)
 
-	transport := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: c.Insecure}, //nolint:gosec // RouterOS self-signed certs
-	}
-	client := &http.Client{Timeout: c.client.Timeout, Transport: transport}
+	client := NewRESTHTTPClient(RESTTransportOptions{Insecure: c.Insecure, Timeout: c.client.Timeout})
 
 	facts := &DeviceFacts{}
 
