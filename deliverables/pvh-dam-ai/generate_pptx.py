@@ -57,9 +57,13 @@ def add_textbox(slide, left, top, width, height, text, *, size=14, bold=False, c
     box = slide.shapes.add_textbox(left, top, width, height)
     tf = box.text_frame
     tf.word_wrap = True
-    tf.auto_size = None
     try:
-        tf._txBody.bodyPr.set("anchor", {MSO_ANCHOR.TOP: "t", MSO_ANCHOR.MIDDLE: "ctr", MSO_ANCHOR.BOTTOM: "b"}[anchor])
+        tf.auto_size = None
+    except Exception:
+        pass
+    # Prefer high-level API for vertical anchor (more compatible with PowerPoint/WPS).
+    try:
+        tf.anchor = anchor
     except Exception:
         pass
     p = tf.paragraphs[0]
